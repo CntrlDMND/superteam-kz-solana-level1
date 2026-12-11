@@ -6,7 +6,6 @@ mod common;
 
 use anchor_lang::error::ErrorCode;
 use common::*;
-use solana_keypair::Keypair;
 use solana_signer::Signer;
 
 const INITIAL: u64 = 1_000_000;
