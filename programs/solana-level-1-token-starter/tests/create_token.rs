@@ -1,71 +1,83 @@
-use anchor_lang::{InstructionData, ToAccountMetas};
-use litesvm::LiteSVM;
+//! `create_token`: the mint is created by Token-2022 with the requested
+//! decimals, authorities and zero supply.
+
+mod common;
+
+use common::*;
 use solana_keypair::Keypair;
-use solana_message::{AccountMeta, Instruction, Message};
 use solana_signer::Signer;
-use solana_transaction::Transaction;
-use std::{fs, path::PathBuf};
-
-const DECIMALS: u8 = 6;
-
-fn program_bytes() -> Vec<u8> {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target/deploy/solana_level_1_token_starter.so");
-    fs::read(&path).unwrap_or_else(|error| {
-        panic!(
-            "Build the program with `anchor build` before running tests. Could not read {}: {error}",
-            path.display()
-        )
-    })
-}
 
 #[test]
 fn creates_token_2022_mint() {
-    let program_id = solana_level_1_token_starter::ID;
-    let token_program = anchor_spl::token_2022::ID;
-    let mut svm = LiteSVM::new();
-    svm.add_program(program_id, &program_bytes())
-        .expect("program must load");
-
-    let payer = Keypair::new();
+    let mut env = TestEnv::new();
     let authority = Keypair::new();
     let mint = Keypair::new();
-    svm.airdrop(&payer.pubkey(), 1_000_000_000)
-        .expect("airdrop must succeed");
 
-    let accounts = solana_level_1_token_starter::accounts::CreateToken {
-        payer: payer.pubkey(),
-        authority: authority.pubkey(),
-        mint: mint.pubkey(),
-        token_program,
-        system_program: anchor_lang::system_program::ID,
-    };
-    let instruction = Instruction {
-        program_id,
-        accounts: accounts
-            .to_account_metas(None)
-            .into_iter()
-            .map(|meta| AccountMeta {
-                pubkey: meta.pubkey,
-                is_signer: meta.is_signer,
-                is_writable: meta.is_writable,
-            })
-            .collect(),
-        data: solana_level_1_token_starter::instruction::CreateToken { decimals: DECIMALS }.data(),
-    };
-    let blockhash = svm.latest_blockhash();
-    let message = Message::new(&[instruction], Some(&payer.pubkey()));
-    let transaction = Transaction::new(&[&payer, &authority, &mint], message, blockhash);
-
-    svm.send_transaction(transaction)
+    let ix = create_token_ix(
+        &env.payer.pubkey(),
+        &authority.pubkey(),
+        &mint.pubkey(),
+        DECIMALS,
+    );
+    env.send(ix, &[&authority, &mint])
         .expect("create_token must succeed");
 
-    let mint_account = svm.get_account(&mint.pubkey()).expect("mint must exist");
-    assert_eq!(mint_account.owner, token_program);
-    assert!(!mint_account.data.is_empty());
+    // The mint account is owned by the Token-2022 program.
+    assert_eq!(env.account_owner(&mint.pubkey()), token_program());
+
+    let state = env.mint_state(&mint.pubkey());
+    assert!(state.is_initialized, "mint must be initialized");
+    assert_eq!(state.decimals, DECIMALS);
+    assert_eq!(state.supply, 0, "a new mint has zero supply");
+    assert_eq!(
+        Option::<_>::from(state.mint_authority),
+        Some(authority.pubkey()),
+        "mint authority must be the `authority` signer"
+    );
+    assert_eq!(
+        Option::<_>::from(state.freeze_authority),
+        Some(authority.pubkey()),
+        "freeze authority must be the `authority` signer"
+    );
 }
 
-// Student work for task/01-tests:
-// 1. Assert decimals, mint authority and supply, not only account existence.
-// 2. Cover create_token_account, mint_tokens and transfer_tokens end-to-end.
-// 3. Add failures for zero amount, wrong authority, wrong mint and same source/destination.
+#[test]
+fn creates_mint_with_requested_decimals() {
+    for decimals in [0u8, 9] {
+        let mut env = TestEnv::new();
+        let authority = Keypair::new();
+        let mint = Keypair::new();
+        let ix = create_token_ix(
+            &env.payer.pubkey(),
+            &authority.pubkey(),
+            &mint.pubkey(),
+            decimals,
+        );
+        env.send(ix, &[&authority, &mint])
+            .expect("create_token must succeed");
+        assert_eq!(env.mint_state(&mint.pubkey()).decimals, decimals);
+    }
+}
+
+#[test]
+fn cannot_create_same_mint_twice() {
+    let mut env = TestEnv::new();
+    let authority = Keypair::new();
+    let mint = Keypair::new();
+    let ix = create_token_ix(
+        &env.payer.pubkey(),
+        &authority.pubkey(),
+        &mint.pubkey(),
+        DECIMALS,
+    );
+    env.send(ix.clone(), &[&authority, &mint])
+        .expect("first create_token must succeed");
+
+    // `init` refuses an account that already exists.
+    let second = env.send(ix, &[&authority, &mint]);
+    assert!(
+        second.is_err(),
+        "re-initializing an existing mint must fail"
+    );
+    assert_eq!(env.mint_state(&mint.pubkey()).decimals, DECIMALS);
+}
