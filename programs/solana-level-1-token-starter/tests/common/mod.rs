@@ -24,6 +24,7 @@ pub const AIRDROP_LAMPORTS: u64 = 10_000_000_000;
 /// Custom program errors (`#[error_code]` numbering starts at 6000).
 pub const ERR_AMOUNT_MUST_BE_POSITIVE: u32 = 6000;
 pub const ERR_SOURCE_EQUALS_DESTINATION: u32 = 6001;
+pub const ERR_INSUFFICIENT_BALANCE: u32 = 6002;
 
 pub type TxResult = Result<(), FailedTransactionMetadata>;
 
@@ -143,6 +144,34 @@ pub fn transfer_tokens_ix(
     }
 }
 
+pub fn burn_tokens_ix(
+    authority: &Pubkey,
+    mint: &Pubkey,
+    source: &Pubkey,
+    amount: u64,
+) -> Instruction {
+    burn_tokens_ix_with_program(authority, mint, source, amount, &token_program())
+}
+
+pub fn burn_tokens_ix_with_program(
+    authority: &Pubkey,
+    mint: &Pubkey,
+    source: &Pubkey,
+    amount: u64,
+    token_program: &Pubkey,
+) -> Instruction {
+    Instruction {
+        program_id: program::ID,
+        accounts: to_metas(program::accounts::BurnTokens {
+            authority: *authority,
+            mint: *mint,
+            source: *source,
+            token_program: *token_program,
+        }),
+        data: program::instruction::BurnTokens { amount }.data(),
+    }
+}
+
 /// Associated token account address for `owner` and `mint` under Token-2022.
 pub fn ata(owner: &Pubkey, mint: &Pubkey) -> Pubkey {
     anchor_spl::associated_token::get_associated_token_address_with_program_id(
@@ -231,6 +260,17 @@ impl TestEnv {
         amount: u64,
     ) -> TxResult {
         let ix = transfer_tokens_ix(&authority.pubkey(), mint, source, destination, amount);
+        self.send(ix, &[authority])
+    }
+
+    pub fn burn_tokens(
+        &mut self,
+        authority: &Keypair,
+        mint: &Pubkey,
+        source: &Pubkey,
+        amount: u64,
+    ) -> TxResult {
+        let ix = burn_tokens_ix(&authority.pubkey(), mint, source, amount);
         self.send(ix, &[authority])
     }
 

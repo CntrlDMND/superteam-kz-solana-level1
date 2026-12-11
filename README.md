@@ -1,9 +1,55 @@
-# Solana Level 1 Token Starter — задание `task/01-tests`
+# Solana Level 1 Token Starter — задание `task/02-burn`
 
-Решение задания 1 курса Superteam KZ: тесты токен-программы на Rust + LiteSVM.
+Решение задания 2 курса Superteam KZ: инструкция `burn_tokens` через CPI `burn_checked` и её тесты на Rust + LiteSVM.
+Ветка `task/02-burn` продолжает `task/01-tests`, поэтому тесты первого задания тоже на месте.
 Исходный starter: [SuperteamKZ/education](https://github.com/SuperteamKZ/education) (`main` @ `25fadb0`).
 
-Код программы не изменён. Добавлены только тесты и этот README.
+Что добавлено во втором задании:
+
+- `src/instructions/burn_tokens.rs` — инструкция `burn_tokens(amount)`;
+- ошибка `InsufficientBalance` (6002) в `src/error.rs`;
+- `tests/burn_tokens.rs` — 15 тестов сжигания;
+- этот README.
+
+## Инструкция `burn_tokens`
+
+```rust
+#[derive(Accounts)]
+pub struct BurnTokens<'info> {
+    pub authority: Signer<'info>,
+    #[account(mut, mint::token_program = token_program)]
+    pub mint: InterfaceAccount<'info, Mint>,
+    #[account(
+        mut,
+        token::mint = mint,
+        token::authority = authority,
+        token::token_program = token_program,
+    )]
+    pub source: InterfaceAccount<'info, TokenAccount>,
+    pub token_program: Interface<'info, TokenInterface>,
+}
+```
+
+Handler проверяет `amount > 0` и `source.amount >= amount`, затем вызывает
+`token_interface::burn_checked` с `decimals`, взятыми из mint.
+
+### Account constraints
+
+| Аккаунт | Тип / constraint | Что гарантирует | Ошибка при нарушении |
+|---|---|---|---|
+| `authority` | `Signer` | владелец подписал транзакцию | `AccountNotSigner` (3010) |
+| `mint` | `InterfaceAccount<Mint>`, `mut` | это настоящий mint Token Program или Token-2022 | `AccountOwnedByWrongProgram` (3007) |
+| | `mint::token_program = token_program` | mint принадлежит переданной token-программе | `ConstraintMintTokenProgram` (2022) |
+| `source` | `InterfaceAccount<TokenAccount>`, `mut` | это настоящий token account | `AccountOwnedByWrongProgram` (3007) |
+| | `token::mint = mint` | token account выпущен этим mint | `ConstraintTokenMint` (2014) |
+| | `token::authority = authority` | сжигает только владелец аккаунта | `ConstraintTokenOwner` (2015) |
+| | `token::token_program = token_program` | token account принадлежит той же token-программе | `ConstraintTokenTokenProgram` (2021) |
+| `token_program` | `Interface<TokenInterface>` | только Token Program или Token-2022 | `InvalidProgramId` (3008) |
+| — | `require!(amount > 0)` | нулевая сумма запрещена | `AmountMustBePositive` (6000) |
+| — | `require!(source.amount >= amount)` | понятная ошибка программы вместо ошибки token-программы | `InsufficientBalance` (6002) |
+
+`UncheckedAccount` не используется: каждый критичный аккаунт десериализуется и проверяется программой.
+Mint authority не может сжечь чужие токены: сжигать может только владелец `source`.
 
 ## Версии
 
@@ -17,7 +63,7 @@
 
 ## Как запустить
 
-Из корня чистого checkout ветки `task/01-tests`:
+Из корня чистого checkout ветки `task/02-burn`:
 
 ```bash
 anchor build --ignore-keys
@@ -35,6 +81,9 @@ cargo test --workspace --locked
 running 1 test          (unittests src/lib.rs)
 test result: ok. 1 passed; 0 failed
 
+running 15 tests        (tests/burn_tokens.rs)
+test result: ok. 15 passed; 0 failed
+
 running 3 tests         (tests/create_token.rs)
 test result: ok. 3 passed; 0 failed
 
@@ -51,13 +100,14 @@ running 4 tests         (tests/transfer_tokens.rs)
 test result: ok. 4 passed; 0 failed
 ```
 
-Итого 23 интеграционных теста и 1 автогенерированный unit-тест `test_id`.
+Итого 38 интеграционных тестов (15 на сжигание и 23 из первого задания) и 1 автогенерированный unit-тест `test_id`.
 
 ## Структура тестов
 
 ```
 programs/solana-level-1-token-starter/tests/
 ├── common/mod.rs            # общий LiteSVM-fixture, builders инструкций, чтение состояния, проверка ошибок
+├── burn_tokens.rs           # задание 2
 ├── create_token.rs
 ├── create_token_account.rs
 ├── mint_tokens.rs
@@ -69,7 +119,30 @@ programs/solana-level-1-token-starter/tests/
 Состояние mint и token account читается через `anchor_spl::token_interface::{Mint, TokenAccount}`,
 то есть с учётом расширений Token-2022. Ключи создаются в памяти через `Keypair::new()`.
 
-### Позитивные тесты
+### Тесты сжигания (`burn_tokens.rs`)
+
+В каждом негативном тесте проверяется точный код ошибки (`InstructionError(0, Custom(code))` и строка
+`Error Number` в логах), а затем то, что балансы Alice и Bob и supply остались прежними.
+
+| Тест | Что проверяется | Ожидаемый результат |
+|---|---|---|
+| `burn_decreases_balance_and_supply_by_same_amount` | баланс и supply уменьшились ровно на `amount`; mint, owner, decimals не изменились | успех |
+| `burn_entire_balance_leaves_zero` | сжигание всего баланса | баланс 0, supply 0 |
+| `repeated_burns_accumulate` | несколько сжиганий подряд | баланс и supply уменьшились на сумму |
+| `burn_only_touches_burner_account` | Bob сжигает свои токены, баланс Alice не меняется | supply = сумма балансов |
+| `burn_zero_amount_is_rejected` | нулевая сумма | `AmountMustBePositive` (6000) |
+| `burn_by_non_owner_is_rejected` | Bob пытается сжечь токены Alice | `ConstraintTokenOwner` (2015) |
+| `mint_authority_cannot_burn_holder_tokens` | mint authority пытается сжечь токены Alice | `ConstraintTokenOwner` (2015) |
+| `burn_authority_must_sign` | правильный authority без подписи | `AccountNotSigner` (3010) |
+| `burn_from_account_of_other_mint_is_rejected` | source выпущен другим mint | `ConstraintTokenMint` (2014) |
+| `burn_with_mismatched_mint_account_is_rejected` | передан другой mint для source | `ConstraintTokenMint` (2014) |
+| `burn_above_balance_is_rejected` | сумма больше баланса | `InsufficientBalance` (6002) |
+| `burn_from_empty_account_is_rejected` | сжигание с пустого аккаунта | `InsufficientBalance` (6002) |
+| `burn_with_wrong_token_program_is_rejected` | mint в Token-2022, передан legacy Token Program | `ConstraintMintTokenProgram` (2022) |
+| `burn_with_non_token_program_is_rejected` | вместо token-программы передан System Program | `InvalidProgramId` (3008) |
+| `rejected_burn_does_not_block_valid_burn` | после отказа владелец успешно сжигает | состояние меняется только после успешного сжигания |
+
+### Позитивные тесты первого задания
 
 | Файл | Тест | Что проверяется |
 |---|---|---|
@@ -87,7 +160,7 @@ programs/solana-level-1-token-starter/tests/
 | | `transfers_back_and_forth` | переводы в обе стороны, сумма балансов = supply |
 | | `transfer_above_balance_fails_and_changes_nothing` | перевод больше баланса отклоняется, состояние прежнее |
 
-### Негативные сценарии (`negative_scenarios.rs`)
+### Негативные сценарии первого задания (`negative_scenarios.rs`)
 
 Каждый тест проверяет точный код ошибки (`InstructionError(0, Custom(code))` и строку `Error Number` в логах)
 и то, что балансы и supply остались прежними.
@@ -121,6 +194,7 @@ programs/solana-level-1-token-starter/tests/
 - `create_token_account()` — создаёт associated token account для `owner` (подпись владельца не нужна, платит `payer`).
 - `mint_tokens(amount)` — `mint_to` через CPI; `require!(amount > 0)`, constraints `mint::authority` и `token::mint`.
 - `transfer_tokens(amount)` — `transfer_checked` с `decimals` из mint; `require!(amount > 0)`, constraints `token::authority`, `token::mint`, разные source/destination.
+- `burn_tokens(amount)` — `burn_checked` с `decimals` из mint; `require!(amount > 0)`, `require!(source.amount >= amount)`, constraints `token::authority`, `token::mint`, `mint::token_program` и `token::token_program`.
 
 ## Безопасность
 
